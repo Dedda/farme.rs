@@ -1,6 +1,7 @@
 CREATE TABLE farm_codes (
     id VARCHAR(4) NOT NULL PRIMARY KEY,
-    farm_id INTEGER UNIQUE
+    farm_id INTEGER UNIQUE,
+    FOREIGN KEY (farm_id) REFERENCES farms(id) ON DELETE SET NULL 
 );
 
 WITH
