@@ -25,6 +25,14 @@ diesel::table! {
 }
 
 diesel::table! {
+    farm_codes (id) {
+        #[max_length = 4]
+        id -> Varchar,
+        farm_id -> Nullable<Int4>,
+    }
+}
+
+diesel::table! {
     farm_locations (id) {
         id -> Int4,
         farm_id -> Int4,
@@ -46,6 +54,8 @@ diesel::table! {
         name -> Text,
         created -> Timestamp,
         ext_id -> Uuid,
+        #[max_length = 4]
+        code -> Varchar,
     }
 }
 
@@ -107,12 +117,14 @@ diesel::joinable!(farm_locations -> farms (farm_id));
 diesel::joinable!(farm_locations -> geolocations (location_id));
 diesel::joinable!(farm_shop_types -> farms (farm_id));
 diesel::joinable!(farm_shop_types -> shop_types (shop_type_id));
+diesel::joinable!(farms -> farm_codes (code));
 diesel::joinable!(opening_hours -> farms (farm_id));
 diesel::joinable!(user_settings -> users (user_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
     contact,
     farm_admins,
+    farm_codes,
     farm_locations,
     farm_shop_types,
     farms,

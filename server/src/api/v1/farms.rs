@@ -3,9 +3,9 @@ use crate::api::v1::error::{ApiError, ValidationError as ValidationApiError};
 use crate::api::v1::ident::FarmOwner;
 use crate::api::v1::types::ExtId;
 use database::FarmDB;
-use database::farm::{Farm, FullFarm, NewFarm, OpeningHours, get_farms_owned_by};
+use database::farm::{Farm, FullFarm, NewFarm, OpeningHours, get_farms_owned_by, FarmCode};
 use database::location::NewGeoLocation;
-use crate::validation::{StringLengthCriteria, StringValidator, Validator};
+use crate::validation::{RegexValidator, StringCriteria, StringLengthCriteria, StringValidator, Validator};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE;
 use rocket::serde::json::Json;
@@ -24,10 +24,32 @@ pub fn routes() -> Vec<rocket::Route> {
     ]
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
+struct ApiFarmCode {
+    code: String,
+}
+
+impl From<FarmCode> for ApiFarmCode {
+    fn from(code: FarmCode) -> Self {
+        Self {
+            code: code.code().to_string(),
+        }
+    }
+}
+
+impl TryInto<FarmCode> for ApiFarmCode {
+    type Error = String;
+
+    fn try_into(self) -> Result<FarmCode, Self::Error> {
+        FarmCode::new(self.code)
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 struct ApiFarm {
     id: String,
     name: String,
+    code: ApiFarmCode,
 }
 
 impl From<Farm> for ApiFarm {
@@ -35,11 +57,12 @@ impl From<Farm> for ApiFarm {
         Self {
             id: URL_SAFE.encode(value.ext_id),
             name: value.name,
+            code: ApiFarmCode::from(value.code),
         }
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct ApiOpeningHours {
     pub farm_id: i32,
     pub weekday: i32,
@@ -58,12 +81,13 @@ impl From<OpeningHours> for ApiOpeningHours {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct FullApiFarm {
     pub id: String,
     pub name: String,
     pub lat: f32,
     pub lon: f32,
+    pub code: ApiFarmCode,
     pub shop_types: Vec<String>,
     pub opening_hours: Vec<ApiOpeningHours>,
 }
@@ -75,6 +99,7 @@ impl From<FullFarm> for FullApiFarm {
             name: value.name,
             lat: value.lat,
             lon: value.lon,
+            code: value.code.into(),
             shop_types: value.shop_types.into_iter().map(|t| t.name).collect(),
             opening_hours: value.opening_hours.into_iter().map(From::from).collect(),
         }
@@ -86,11 +111,18 @@ struct NewApiFarm {
     name: String,
     lat: f32,
     lon: f32,
+    code: Option<String>
 }
 
-impl From<NewApiFarm> for NewFarm {
-    fn from(value: NewApiFarm) -> Self {
-        Self { name: value.name }
+impl TryFrom<NewApiFarm> for NewFarm {
+    type Error = ValidationApiError;
+
+    fn try_from(value: NewApiFarm) -> Result<Self, Self::Error> {
+        value.validate()?;
+        Ok(Self {
+            name: value.name,
+            code: value.code.map(|code| FarmCode::new(code).expect("Code was validated before")),
+        })
     }
 }
 
@@ -99,6 +131,9 @@ impl NewApiFarm {
         let mut errors = HashMap::new();
         if let Some(err) = self.validate_name() {
             errors.insert("name".to_string(), err);
+        }
+        if let Some(err) = self.validate_code() {
+            errors.insert("code".to_string(), vec![err]);
         }
         if errors.is_empty() {
             Ok(())
@@ -124,6 +159,14 @@ impl NewApiFarm {
         }
         if !self.name.chars().next().unwrap().is_alphabetic() {
             return Some(vec!["Has to begin with a letter".to_string()]);
+        }
+        None
+    }
+
+    fn validate_code(&self) -> Option<String> {
+        let validator = RegexValidator::new("^[A-Z]{4}$").expect("Pattern is always valid");
+        if let Some(code) = &self.code && let Err(err) = validator.validate(code) {
+            return Some(err);
         }
         None
     }
@@ -159,7 +202,7 @@ async fn create_farm(db: FarmDB, farm_owner: FarmOwner, farm: Json<NewApiFarm>) 
         lon: farm.lon,
     };
     farm.0.validate()?;
-    let new_farm: NewFarm = farm.0.into();
+    let new_farm: NewFarm = farm.0.try_into()?;
     let new_farm = database::farm::create_farm(&db, &user, new_farm).await?;
     database::location::add_new_location_to_farm(&db, new_location, new_farm.id).await?;
     Ok(Json(new_farm.into()))
@@ -207,6 +250,7 @@ mod tests {
             name: "F farm_api_crud".to_string(),
             lat: 1.5,
             lon: 3.0,
+            code: None,
         };
 
         // create
