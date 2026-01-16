@@ -6,6 +6,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::Cursor;
 use database::DatabaseError;
+use crate::api::v1::error::ApiError::Generic;
 
 #[derive(From)]
 pub enum ApiError {
@@ -14,6 +15,7 @@ pub enum ApiError {
     Validation(ValidationError),
     Base64Decode(base64::DecodeError),
     NotFound,
+    Generic(String),
 }
 
 impl<'r> Responder<'r, 'static> for ApiError {
@@ -29,7 +31,8 @@ impl<'r> Responder<'r, 'static> for ApiError {
                 let body = format!("Invalid base64: {}", error);
                 Response::build().status(Status::BadRequest).sized_body(body.len(), Cursor::new(body)).ok()
             },
-            ApiError::NotFound => Response::build().status(Status::NotFound).ok()
+            ApiError::NotFound => Response::build().status(Status::NotFound).ok(),
+            Generic(_error) => Response::build().status(Status::InternalServerError).ok(),
         }
     }
 }

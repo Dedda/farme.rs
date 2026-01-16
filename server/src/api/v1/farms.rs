@@ -12,19 +12,22 @@ use rocket::serde::json::Json;
 use rocket::{delete, get, post};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use rocket::request::FromParam;
 
 pub fn routes() -> Vec<rocket::Route> {
     rocket::routes![
         list_farms,
         get_farms_near,
         get_full_farm,
+        get_full_farm_from_code,
         create_farm,
         get_owned,
-        delete_farm
+        delete_farm,
+        delete_farm_by_code,
     ]
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct ApiFarmCode {
     code: String,
 }
@@ -45,7 +48,17 @@ impl TryInto<FarmCode> for ApiFarmCode {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+impl<'a> FromParam<'a> for ApiFarmCode {
+    type Error = ();
+
+    fn from_param(param: &'a str) -> Result<Self, Self::Error> {
+        Ok(Self {
+            code: param.to_string(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 struct ApiFarm {
     id: String,
     name: String,
@@ -62,7 +75,7 @@ impl From<Farm> for ApiFarm {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct ApiOpeningHours {
     pub farm_id: i32,
     pub weekday: i32,
@@ -81,7 +94,7 @@ impl From<OpeningHours> for ApiOpeningHours {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct FullApiFarm {
     pub id: String,
     pub name: String,
@@ -185,10 +198,20 @@ async fn get_farms_near(db: FarmDB, lat: f32, lon: f32, radius: f32) -> ApiResul
 }
 
 #[get("/<farm_id>")]
+
 async fn get_full_farm(db: FarmDB, farm_id: ExtId) -> ApiResult<Json<FullApiFarm>> {
     if let Some(farm_id) = database::farm::id_from_ext_id(&db, farm_id.0).await?
         && let Some(full_farm) = database::farm::load_full_farm(&db, farm_id).await?
     {
+        return Ok(Json(full_farm.into()));
+    }
+    Err(ApiError::NotFound)
+}
+
+#[get("/<farm_code>", rank = 2)]
+async fn get_full_farm_from_code(db: FarmDB, farm_code: ApiFarmCode) -> ApiResult<Json<FullApiFarm>> {
+    if let Some(farm_id) = database::farm::id_from_code(&db, farm_code.try_into()?).await?
+        && let Some(full_farm) = database::farm::load_full_farm(&db, farm_id).await? {
         return Ok(Json(full_farm.into()));
     }
     Err(ApiError::NotFound)
@@ -217,6 +240,15 @@ async fn get_owned(db: FarmDB, farm_owner: FarmOwner) -> ApiResult<Json<Vec<ApiF
 #[delete("/<farm_id>")]
 async fn delete_farm(db: FarmDB, farm_id: ExtId, farm_owner: FarmOwner) -> ApiResult<()> {
     let farm_id = database::farm::id_from_ext_id(&db, farm_id.0)
+        .await?
+        .ok_or(ApiError::NotFound)?;
+    database::farm::delete_farm(&db, farm_owner.0.id, farm_id).await?;
+    Ok(())
+}
+
+#[delete("/<code>", rank = 2)]
+async fn delete_farm_by_code(db: FarmDB, code: ApiFarmCode, farm_owner: FarmOwner) -> ApiResult<()> {
+    let farm_id = database::farm::id_from_code(&db, code.try_into()?)
         .await?
         .ok_or(ApiError::NotFound)?;
     database::farm::delete_farm(&db, farm_owner.0.id, farm_id).await?;
@@ -294,6 +326,79 @@ mod tests {
 
         // delete
         let req = client.delete(format!("/api/v1/farms/{}", ext_id));
+        let response = req
+            .auth(&token)
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        user::delete(&db, user_id)
+            .await
+            .expect("failed to delete user");
+    }
+
+    #[tokio::test]
+    async fn farm_api_crud_with_code() {
+        let client = create_untracked_client().await;
+        let password = "Abc123!.";
+
+        let user = create_test_user(&client, "farm_api_crud", &password).await;
+        let db = FarmDB::get_one(client.rocket())
+            .await
+            .expect("failed to get db");
+        let user_id = user.id;
+        make_farmowner(&db, user_id)
+            .await
+            .expect("failed to make user a farm owner");
+        let token = login_user(&client, &user.username, &password).await;
+
+        let new_farm = NewApiFarm {
+            name: "F farm_api_crud_with_code".to_string(),
+            lat: 1.5,
+            lon: 3.0,
+            code: Some("ABCD".to_string()),
+        };
+
+        // create
+        let req = client.post("/api/v1/farms");
+        let response = req
+            .body(serde_json::to_string(&new_farm).expect("failed to serialize new farm"))
+            .auth(&token)
+            .dispatch()
+            .await;
+        assert_eq!(response.status(), Status::Ok);
+        let farm = response.into_string().await.expect("expected response");
+        let farm: ApiFarm = serde_json::from_str(farm.as_str()).expect("expected valid farm");
+        assert_eq!("F farm_api_crud_with_code", farm.name);
+
+        let code = farm.code;
+        // read
+        let req = client.get(format!("/api/v1/farms/{}", code.code));
+        let response = req
+            .auth(&token)
+            .dispatch()
+            .await;
+        let api_farm = response
+            .into_json::<ApiFarm>()
+            .await
+            .expect("failed to deserialize api farm");
+        assert_eq!("F farm_api_crud_with_code", api_farm.name);
+
+        // read owned list
+        let req = client.get("/api/v1/farms/owned");
+        let response = req
+            .auth(&token)
+            .dispatch()
+            .await;
+        let api_farms = response
+            .into_json::<Vec<ApiFarm>>()
+            .await
+            .expect("failed to deserialize owned farms list");
+        assert_eq!(1, api_farms.len());
+
+        // update
+
+        // delete
+        let req = client.delete(format!("/api/v1/farms/{}", code.code));
         let response = req
             .auth(&token)
             .dispatch()

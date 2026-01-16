@@ -1,5 +1,9 @@
 export class Farm {
-    constructor(public id: number, public name: string) {}
+    constructor(
+        public id: number,
+        public name: string,
+        public code?: string,
+    ) {}
 }
 
 export class ShopType {
@@ -17,7 +21,9 @@ export class FullFarm {
         public lat: number,
         public lon: number,
         public shopTypes: ShopType[],
-        public openingHours: OpeningHours[]) {}
+        public openingHours: OpeningHours[],
+        public code?: string,
+    ) {}
 }
 
 export class NewUser {
@@ -51,5 +57,6 @@ export class NewFarm {
         public name: string,
         public lat: number,
         public lon: number,
+        public code?: string,
     ) {}
 }

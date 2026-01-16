@@ -25,7 +25,7 @@ impl FarmCode {
             Err(format!("Farm code can only contain letters but got {}", code))?;
         }
         code.make_ascii_uppercase();
-        Ok(Self { code: code })
+        Ok(Self { code })
     }
 
     pub fn code(&self) -> &str {
@@ -176,6 +176,17 @@ pub async fn id_from_ext_id(db: &FarmDB, ext_id: Uuid) -> DbResult<Option<i32>> 
         let id: Option<i32> = farms::table
             .select(farms::id)
             .filter(farms::ext_id.eq(ext_id))
+            .first(conn)
+            .optional()?;
+        Ok(id)
+    }).await
+}
+
+pub async fn id_from_code(db: &FarmDB, code: FarmCode) -> DbResult<Option<i32>> {
+    db.run(move |conn| {
+        let id = farms::table
+            .select(farms::id)
+            .filter(farms::code.eq(code))
             .first(conn)
             .optional()?;
         Ok(id)
